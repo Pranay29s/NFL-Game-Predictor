@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import joblib
+import sklearn
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
@@ -61,6 +62,38 @@ def feature_importance(model: Pipeline, top: int = 20) -> pd.DataFrame:
     return df.sort_values("importance", ascending=False).head(top).reset_index(drop=True)
 
 
+def load_training_games(data: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Completed, non-tied games from FIRST_SEASON on, in date order."""
+    if data is None:
+        data = build_dataset()
+    games = data[data["played"] & ~data["tie"] & (data["season"] >= FIRST_SEASON)]
+    return games.sort_values("gameday").reset_index(drop=True)
+
+
+def fit_final_model(params: dict | None = None, games: pd.DataFrame | None = None, seed: int = 42) -> Pipeline:
+    """Fit the RandomForest on every completed game and save it.
+
+    Uses the tuned settings in reports/best_params.json unless params are given,
+    so the web app can rebuild the model in seconds without re-running the search.
+    """
+    if params is None:
+        path = REPORTS / "best_params.json"
+        params = json.loads(path.read_text()) if path.exists() else {}
+    if games is None:
+        games = load_training_games()
+    feature_cols = numeric_feature_columns() + CATEGORICAL
+    model = Pipeline(
+        [("prep", make_preprocessor()), ("clf", RandomForestClassifier(random_state=seed, n_jobs=-1))]
+    ).set_params(**params)
+    model.fit(games[feature_cols], games["home_win"].astype(int))
+    MODELS.mkdir(exist_ok=True)
+    joblib.dump(
+        {"model": model, "features": feature_cols, "sklearn_version": sklearn.__version__},
+        MODELS / "rf_home_win.joblib",
+    )
+    return model
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--test-start", type=int, default=2022)
@@ -68,9 +101,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    data = build_dataset()
-    games = data[data["played"] & ~data["tie"] & (data["season"] >= FIRST_SEASON)]
-    games = games.sort_values("gameday").reset_index(drop=True)
+    games = load_training_games()
 
     feature_cols = numeric_feature_columns() + CATEGORICAL
     train = games[games["season"] < args.test_start]
@@ -156,14 +187,8 @@ def main() -> None:
     print("\n" + classification_report(y_test, test["pred"], target_names=["away win", "home win"]))
 
     # Refit the tuned model on every completed game for predicting upcoming games.
-    final = Pipeline(
-        [("prep", make_preprocessor()), ("clf", RandomForestClassifier(random_state=args.seed, n_jobs=-1))]
-    ).set_params(**search.best_params_)
-    final.fit(games[feature_cols], games["home_win"].astype(int))
-
-    MODELS.mkdir(exist_ok=True)
+    fit_final_model(search.best_params_, games, seed=args.seed)
     REPORTS.mkdir(exist_ok=True)
-    joblib.dump({"model": final, "features": feature_cols}, MODELS / "rf_home_win.joblib")
     results_df.to_csv(REPORTS / "test_results.csv", index=False)
     by_season.to_csv(REPORTS / "accuracy_by_season.csv")
     importance.to_csv(REPORTS / "feature_importance.csv", index=False)
