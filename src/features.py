@@ -11,6 +11,10 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
 PROCESSED = ROOT / "data" / "processed"
+# Written by the PySpark pipeline (src/spark_pipeline.py).
+FEATURES_DIR = ROOT / "data" / "features"
+GAME_FEATURES_FILE = FEATURES_DIR / "game_features.csv"
+TEAM_FORM_FILE = FEATURES_DIR / "team_form.csv"
 
 # Relocated franchises are mapped to their current abbreviation so each team
 # keeps a single history.
@@ -35,6 +39,14 @@ TEAM_FEATURES = [
 ]
 
 CATEGORICAL = ["home_team", "away_team", "roof", "surface"]
+
+GAME_COLUMNS = [
+    "game_id", "season", "week", "gameday", "home_team", "away_team", "home_score",
+    "away_score", "played", "tie", "home_win", "roof", "surface", "home_field", "div_game",
+]
+OUTPUT_COLUMNS = GAME_COLUMNS + [
+    f"{side}_{f}" for f in TEAM_FEATURES for side in ("home", "away", "diff")
+]
 
 
 # ---------------------------------------------------------------- cleaning
@@ -211,6 +223,38 @@ def build_dataset(save: bool = True) -> pd.DataFrame:
         PROCESSED.mkdir(parents=True, exist_ok=True)
         data.to_csv(PROCESSED / "game_features.csv", index=False)
     return data
+
+
+def _played_games_in_raw() -> int:
+    games = pd.read_csv(RAW / "games.csv", usecols=["game_id", "home_score", "away_score"])
+    games = games.drop_duplicates(subset="game_id")
+    return int((games["home_score"].notna() & games["away_score"].notna()).sum())
+
+
+def load_dataset() -> pd.DataFrame:
+    """Game features from the PySpark pipeline's output.
+
+    Falls back to building them with Pandas when the file is missing or older
+    than the raw data (for example right after fetch_data.py, before Spark runs).
+    """
+    if GAME_FEATURES_FILE.exists():
+        data = pd.read_csv(GAME_FEATURES_FILE, parse_dates=["gameday"])
+        for col in ("played", "tie"):
+            data[col] = data[col].astype(str).str.lower() == "true"
+        if int(data["played"].sum()) == _played_games_in_raw():
+            return data
+        print("data/features is older than data/raw; building features with Pandas instead.")
+    return build_dataset(save=False)[OUTPUT_COLUMNS]
+
+
+def load_team_form() -> pd.DataFrame:
+    """Each team's latest form, from the PySpark output when it is up to date."""
+    if TEAM_FORM_FILE.exists():
+        form = pd.read_csv(TEAM_FORM_FILE, parse_dates=["gameday"]).set_index("team").sort_index()
+        latest = pd.read_csv(RAW / "games.csv", usecols=["gameday", "home_score"]).dropna()["gameday"].max()
+        if form["gameday"].max() == pd.Timestamp(latest):
+            return form
+    return current_team_form()
 
 
 if __name__ == "__main__":

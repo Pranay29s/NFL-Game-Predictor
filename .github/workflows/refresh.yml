@@ -1,8 +1,8 @@
 name: Weekly data refresh
 
-# Every Tuesday morning (after Monday Night Football), download the latest
-# results, retrain the model and commit the updated data and reports.
-# The Streamlit app redeploys automatically when this commit lands on main.
+# Every Tuesday morning (after Monday Night Football): download the latest
+# results, rebuild features with PySpark, retrain both models, run the tests and
+# commit the updated data. The Streamlit app redeploys when this lands on main.
 on:
   schedule:
     - cron: "0 12 * * 2"
@@ -14,7 +14,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -23,23 +23,34 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies (CPU-only PyTorch)
+        run: pip install -r requirements-pipeline.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: Download latest data
         run: python src/fetch_data.py
 
-      - name: Retrain and evaluate
+      - name: Build features with PySpark
+        run: python src/spark_pipeline.py
+
+      - name: Retrain RandomForest
         run: python src/train.py
+
+      - name: Retrain neural network
+        run: python src/train_nn.py
 
       - name: Run tests
         run: pytest -v
 
-      - name: Commit updated data and reports
+      - name: Commit updated data, models and reports
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/raw reports
+          git add data/raw data/features models/nn_weights.npz reports
           if git diff --cached --quiet; then
             echo "No new data."
           else
