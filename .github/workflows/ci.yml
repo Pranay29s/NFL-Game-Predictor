@@ -18,25 +18,40 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+      - uses: actions/setup-java@v4  # PySpark needs Java 17+
+        with:
+          distribution: temurin
+          java-version: "17"
 
-      - name: Feature and data tests
-        run: pytest tests/test_features.py -v
+      - name: Install dependencies (CPU-only PyTorch)
+        run: pip install -r requirements-pipeline.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
-      - name: Train model (quick tuning run)
+      - name: Build features with PySpark
+        run: python src/spark_pipeline.py
+
+      - name: Check committed features are up to date
+        run: git diff --exit-code --stat data/features
+
+      - name: Feature, leakage and Spark-vs-Pandas tests
+        run: pytest tests/test_features.py tests/test_spark_pipeline.py -v
+
+      - name: Train RandomForest (quick tuning run)
         run: python src/train.py --n-iter 5
+
+      - name: Train neural network (PyTorch)
+        run: python src/train_nn.py
 
       - name: Predict upcoming games
         run: python src/predict.py --all
 
-      - name: Model and web app tests
-        run: pytest tests/test_pipeline.py -v
+      - name: Model, neural network and web app tests
+        run: pytest tests/test_pipeline.py tests/test_neural_net.py -v
 
-      - name: Upload model and reports
+      - name: Upload models and reports
         uses: actions/upload-artifact@v4
         with:
-          name: model-and-reports
+          name: models-and-reports
           path: |
-            models/rf_home_win.joblib
+            models/
             reports/
+            data/features/

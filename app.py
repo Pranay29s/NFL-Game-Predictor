@@ -15,7 +15,8 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from features import build_dataset, current_team_form, load_games, matchup_features  # noqa: E402
+from features import load_dataset, load_games, load_team_form, matchup_features  # noqa: E402
+from nn_model import NN_WEIGHTS, NNPredictor  # noqa: E402
 from train import fit_final_model  # noqa: E402
 
 MODEL_PATH = ROOT / "models" / "rf_home_win.joblib"
@@ -56,10 +57,16 @@ def load_model():
     return joblib.load(MODEL_PATH)
 
 
+@st.cache_resource(show_spinner=False)
+def load_nn():
+    """The PyTorch network, replayed in NumPy (see src/nn_model.py)."""
+    return NNPredictor.load() if NN_WEIGHTS.exists() else None
+
+
 @st.cache_data
 def load_data():
-    data = build_dataset(save=False)
-    form = current_team_form()
+    data = load_dataset()  # features built by the PySpark pipeline
+    form = load_team_form()
     games = load_games()
     # Each team's usual venue, from its most recent home game.
     venues = (
@@ -110,13 +117,15 @@ def prob_bar(away: str, home: str, p_home: float) -> alt.Chart:
 
 bundle = load_model()
 model, feature_cols = bundle["model"], bundle["features"]
+nn_model = load_nn()
 data, form, venues = load_data()
 reports = load_reports()
 
 st.title("🏈 NFL Game Winner Predictor")
 st.caption(
-    "A scikit-learn RandomForest that predicts whether the home team wins, using each team's "
-    "recent form, point differential, yards, turnovers, rest and home-field advantage."
+    "Two models predict whether the home team wins: a scikit-learn RandomForest and a PyTorch "
+    "neural network. Both use each team's recent form, point differential, yards, turnovers, "
+    "rest and home-field advantage, built by a PySpark feature pipeline."
 )
 
 last_game = data.loc[data["played"], "gameday"].max()
@@ -140,12 +149,17 @@ with tab_picks:
         wk["p_home"] = model.predict_proba(wk[feature_cols])[:, 1]
         wk["pick"] = wk["home_team"].where(wk["p_home"] >= 0.5, wk["away_team"])
         wk["conf"] = wk["p_home"].where(wk["p_home"] >= 0.5, 1 - wk["p_home"])
+        wk["nn_p_home"] = nn_model.predict_proba(wk) if nn_model else float("nan")
+        wk["agree"] = (wk["p_home"] >= 0.5) == (wk["nn_p_home"] >= 0.5)
 
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         c1.metric("Games", len(wk))
         c2.metric("Home teams picked", int((wk["p_home"] >= 0.5).sum()))
         best = wk.loc[wk["conf"].idxmax()]
         c3.metric("Most confident pick", best["pick"], f"{best['conf']:.0%}")
+        if nn_model:
+            c4.metric("Models agree", f"{int(wk['agree'].sum())} of {len(wk)}")
+        st.caption("Bars and picks are from the RandomForest. The neural network's probability is shown under each bar.")
 
         st.write("")
         for _, g in wk.sort_values("gameday").iterrows():
@@ -157,12 +171,17 @@ with tab_picks:
                     unsafe_allow_html=True,
                 )
                 mid.altair_chart(prob_bar(g["away_team"], g["home_team"], g["p_home"]), width="stretch")
-                mid.caption(f"{g['away_team']} {1 - g['p_home']:.0%}  ·  {g['home_team']} {g['p_home']:.0%}")
-                right.markdown(f"Pick: **{g['pick']}**  \n{g['conf']:.0%} confidence")
+                caption = f"Random Forest: {g['away_team']} {1 - g['p_home']:.0%} · {g['home_team']} {g['p_home']:.0%}"
+                if nn_model:
+                    caption += (f"  \nNeural net: {g['away_team']} {1 - g['nn_p_home']:.0%} · "
+                                f"{g['home_team']} {g['nn_p_home']:.0%}")
+                mid.caption(caption)
+                status = "" if not nn_model else ("🤝 Models agree" if g["agree"] else "⚠️ Models split")
+                right.markdown(f"Pick: **{g['pick']}**  \n{g['conf']:.0%} confidence  \n{status}")
 
 # -------------------------------------------------------- matchup predictor
 with tab_matchup:
-    st.write("Pick any two teams. The model uses each team's form after its most recent game.")
+    st.write("Pick any two teams. Both models use each team's form after its most recent game.")
     teams = sorted(form.index)
     c1, c2 = st.columns(2)
     away = c1.selectbox("Away team", teams, index=teams.index("BUF") if "BUF" in teams else 0, format_func=name)
@@ -183,9 +202,15 @@ with tab_matchup:
                              venue["roof"], venue["surface"])
         p_home = float(model.predict_proba(X[feature_cols])[:, 1][0])
         winner = home if p_home >= 0.5 else away
-        st.subheader(f"Prediction: {name(winner)} ({max(p_home, 1 - p_home):.0%})")
+        st.subheader(f"Random Forest pick: {name(winner)} ({max(p_home, 1 - p_home):.0%})")
         st.altair_chart(prob_bar(away, home, p_home), width="stretch")
         st.caption(f"🟥 {name(away)} {1 - p_home:.0%}  ·  🟦 {name(home)} {p_home:.0%}")
+        m1, m2 = st.columns(2)
+        m1.metric(f"Random Forest: {home} win chance", f"{p_home:.0%}")
+        if nn_model:
+            nn_p = float(nn_model.predict_proba(X)[0])
+            m2.metric(f"Neural network: {home} win chance", f"{nn_p:.0%}", f"{nn_p - p_home:+.0%} vs Random Forest",
+                      delta_color="off")
 
         stats = {
             "form_last3": "Wins in last 3 games",
@@ -216,16 +241,20 @@ with tab_perf:
         tuned = res[res["model"] == "RandomForest (tuned)"].iloc[0]
         base = res[res["model"].str.contains("always pick home")].iloc[0]
         n_test = len(reports["predictions"]) if reports["predictions"] is not None else None
+        nn_row = res[res["model"] == "Neural network (PyTorch)"]
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Test accuracy", f"{tuned['accuracy']:.1%}", f"{tuned['accuracy'] - base['accuracy']:+.1%} vs always-home")
-        c2.metric("ROC AUC", f"{tuned['roc_auc']:.3f}")
-        c3.metric("Log loss", f"{tuned['log_loss']:.3f}")
-        c4.metric("Test games", f"{n_test:,}" if n_test else "n/a")
+        c1.metric("Random Forest accuracy", f"{tuned['accuracy']:.1%}", f"{tuned['accuracy'] - base['accuracy']:+.1%} vs always-home")
+        c2.metric("Random Forest ROC AUC", f"{tuned['roc_auc']:.3f}")
+        c3.metric("Random Forest log loss", f"{tuned['log_loss']:.3f}")
+        if not nn_row.empty:
+            c4.metric("Neural net accuracy", f"{nn_row.iloc[0]['accuracy']:.1%}",
+                      f"AUC {nn_row.iloc[0]['roc_auc']:.3f}", delta_color="off")
+        st.caption(f"Tested on {n_test:,} games from 2022 on that neither model saw in training." if n_test else "")
 
         left, right = st.columns(2)
         with left:
             st.markdown("**Accuracy on the test set**")
-            chart_df = res.assign(highlight=res["model"] == "RandomForest (tuned)")
+            chart_df = res.assign(highlight=res["model"].isin(["RandomForest (tuned)", "Neural network (PyTorch)"]))
             st.altair_chart(
                 alt.Chart(chart_df)
                 .mark_bar(clip=True)
@@ -281,15 +310,22 @@ with tab_history:
         weeks = sorted(preds.loc[preds["season"] == season, "week"].unique(), reverse=True)
         week = c2.selectbox("Week", weeks)
         wk = preds[(preds["season"] == season) & (preds["week"] == week)]
-        st.metric(f"Week {week} record", f"{int(wk['correct'].sum())}-{int((~wk['correct']).sum())}",
+        has_nn = "nn_home_win_prob" in wk
+        r1, r2 = st.columns(2)
+        r1.metric(f"Random Forest, Week {week}", f"{int(wk['correct'].sum())}-{int((~wk['correct']).sum())}",
                   f"{wk['correct'].mean():.0%} correct")
+        if has_nn:
+            nn_correct = (wk["nn_home_win_prob"] >= 0.5).astype(int) == wk["home_win"]
+            r2.metric(f"Neural network, Week {week}", f"{int(nn_correct.sum())}-{int((~nn_correct).sum())}",
+                      f"{nn_correct.mean():.0%} correct")
         show = pd.DataFrame(
             {
                 "Matchup": wk["away_team"] + " @ " + wk["home_team"],
                 "Score": wk["away_score"].astype(int).astype(str) + " - " + wk["home_score"].astype(int).astype(str),
-                "Pick": wk["home_team"].where(wk["pred"] == 1, wk["away_team"]),
+                "RF pick": wk["home_team"].where(wk["pred"] == 1, wk["away_team"]),
                 "Home win prob": wk["home_win_prob"],
-                "Result": wk["correct"].map({True: "✅ Correct", False: "❌ Wrong"}),
+                **({"NN home win prob": wk["nn_home_win_prob"]} if has_nn else {}),
+                "RF result": wk["correct"].map({True: "✅ Correct", False: "❌ Wrong"}),
             }
         )
         st.dataframe(
@@ -297,6 +333,9 @@ with tab_history:
             width="stretch",
             hide_index=True,
             height=38 * (len(show) + 1),
-            column_config={"Home win prob": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1)},
+            column_config={
+                "Home win prob": st.column_config.ProgressColumn("RF home win prob", format="%.2f", min_value=0, max_value=1),
+                "NN home win prob": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1),
+            },
         )
         st.caption("These games were held out from training, so this is how the model does on games it never saw.")

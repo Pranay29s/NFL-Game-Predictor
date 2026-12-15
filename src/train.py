@@ -26,7 +26,7 @@ from sklearn.model_selection import RandomizedSearchCV, TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from features import CATEGORICAL, ROOT, TEAM_FEATURES, build_dataset, numeric_feature_columns
+from features import CATEGORICAL, ROOT, TEAM_FEATURES, load_dataset, numeric_feature_columns
 
 MODELS = ROOT / "models"
 REPORTS = ROOT / "reports"
@@ -65,7 +65,7 @@ def feature_importance(model: Pipeline, top: int = 20) -> pd.DataFrame:
 def load_training_games(data: pd.DataFrame | None = None) -> pd.DataFrame:
     """Completed, non-tied games from FIRST_SEASON on, in date order."""
     if data is None:
-        data = build_dataset()
+        data = load_dataset()
     games = data[data["played"] & ~data["tie"] & (data["season"] >= FIRST_SEASON)]
     return games.sort_values("gameday").reset_index(drop=True)
 

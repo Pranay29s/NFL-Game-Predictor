@@ -5,8 +5,8 @@
 
 **Live demo:** https://pranay29s-nfl-predictor.streamlit.app
 
-A scikit-learn machine learning pipeline that predicts whether the **home team wins** an NFL game.
-It covers the full workflow: collecting data, cleaning it, building features, choosing and tuning a model, and evaluating it.
+A machine learning project that predicts whether the **home team wins** an NFL game.
+It covers the full workflow: collecting data, a **PySpark** feature pipeline, a tuned **scikit-learn** RandomForest, a **PyTorch** neural network, evaluation on held-out seasons, and a **Streamlit** web app.
 
 ## Results (test set: 2022 season to Week 14 of 2026, 1,343 games)
 
@@ -16,34 +16,41 @@ It covers the full workflow: collecting data, cleaning it, building features, ch
 | Baseline: team with better avg point diff | 62.6% | 0.626 | 0.663 |
 | RandomForest (default params) | 62.3% | 0.658 | 0.650 |
 | **RandomForest (tuned)** | **62.5%** | **0.673** | **0.641** |
+| **Neural network (PyTorch)** | **62.4%** | **0.672** | **0.642** |
 | LogisticRegression | 60.8% | 0.666 | 0.644 |
 
 Accuracy by season for the tuned forest: 2022 62.4%, 2023 60.0%, 2024 64.9%, 2025 63.7%, 2026 60.9%.
 For context, sportsbook favorites win roughly 65 to 67% of NFL games, so low 60s is a realistic level for a model that uses only box-score data.
 Tuning mostly improves how well the **probabilities** are calibrated (AUC and log loss), not raw accuracy.
+The RandomForest and the neural network score almost the same, which suggests the limit is the information in the features rather than the model.
 
 ## Project layout
 
 ```
 src/fetch_data.py   download game results and team stats
-src/features.py     cleaning and feature engineering
+src/features.py     cleaning and feature engineering (Pandas reference version)
+src/spark_pipeline.py  the same features built with PySpark, written to data/features/
 src/train.py        train, tune (RandomizedSearchCV + TimeSeriesSplit), evaluate, save model
+src/train_nn.py     train the PyTorch neural network and export its weights
+src/nn_model.py     NumPy forward pass for the network, so the app doesn't need PyTorch
 src/predict.py      predict upcoming games with the saved model
 app.py              Streamlit web front end
 tests/              pytest checks (features, leakage, model, web app)
 data/raw/           downloaded CSVs
-data/processed/     game_features.csv (one row per game, all features)
-models/             rf_home_win.joblib, created by train.py (not committed)
-reports/            test_predictions.csv, test_results.csv, accuracy_by_season.csv, feature_importance.csv, best_params.json
+data/features/      game_features.csv and team_form.csv from the PySpark pipeline
+models/             nn_weights.npz (committed), rf_home_win.joblib (built by train.py or the app)
+reports/            test_predictions.csv, test_results.csv, accuracy_by_season.csv, feature_importance.csv, best_params.json, nn_training.json
 ```
 
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
-python src/fetch_data.py     # refresh data (optional, data/raw is already included)
-python src/train.py          # about 2 minutes on 4 CPU cores
-python src/predict.py        # picks for the next unplayed week
+pip install -r requirements-pipeline.txt --extra-index-url https://download.pytorch.org/whl/cpu
+python src/fetch_data.py       # refresh data (optional, data/raw is already included)
+python src/spark_pipeline.py   # build features with PySpark (needs Java 17+)
+python src/train.py            # RandomForest, about 2 minutes on 4 CPU cores
+python src/train_nn.py         # neural network, about 10 seconds
+python src/predict.py          # picks for the next unplayed week
 streamlit run app.py         # open the web front end at http://localhost:8501
 ```
 
@@ -73,13 +80,13 @@ A weekly GitHub Action (`.github/workflows/refresh.yml`) downloads new results e
 ## Tests
 
 ```bash
-pip install pytest
-pytest tests/test_features.py   # data cleaning and leakage checks
-python src/train.py             # creates the model
-pytest tests/test_pipeline.py   # model beats the baseline, predictions work, web app loads
+pytest tests/test_features.py tests/test_spark_pipeline.py   # cleaning, leakage, Spark matches Pandas
+python src/train.py && python src/train_nn.py                 # creates both models
+pytest tests/test_pipeline.py tests/test_neural_net.py        # models beat the baseline, app loads
 ```
 
-GitHub Actions runs all of this on every push and pull request (`.github/workflows/ci.yml`), using a shorter tuning run, and uploads the trained model and reports as a build artifact.
+GitHub Actions runs all of this on every push and pull request (`.github/workflows/ci.yml`), using a shorter tuning run, and uploads the models and reports as a build artifact.
+It also rebuilds the features with PySpark and fails if they differ from the committed `data/features/` files.
 The key test changes the score of one game and checks that the game's own features stay the same, which proves no feature uses the result it is predicting.
 
 ## Data
@@ -118,7 +125,24 @@ For both the home and away team, plus the home-minus-away difference:
 
 Game-level features: `home_field` (0 at a neutral site), `div_game`, and the team, roof and surface categories.
 
-## Model
+## PySpark feature pipeline
+
+`src/spark_pipeline.py` rebuilds the cleaning and feature engineering with Spark DataFrames:
+- Window functions over each team's games (`rowsBetween(-7, 0)`) compute rolling averages after every game.
+- `last(..., ignorenulls=True)` over the *previous* rows turns those into pre-game features, skipping unplayed games, so a game's own result never reaches its features.
+- Output goes to `data/features/`, which training and the app read. If that file is older than `data/raw/`, they fall back to the Pandas version.
+
+`tests/test_spark_pipeline.py` checks that every Spark feature matches the Pandas version to within 1e-9.
+The app stays on Pandas because about 7,500 games fit easily in memory and Spark doesn't run on Streamlit's free hosting.
+
+## Neural network (PyTorch)
+
+- Feed-forward network: 35 numeric features, then 32 and 16 hidden units (ReLU, 30% dropout), then 1 output (home win logit).
+- Adam optimizer, binary cross-entropy, weight decay 1e-3, batch size 128.
+- Trains on 2000 to 2018. Early stopping on 2019 to 2021 picks the number of epochs. Tested on the same 2022+ games as the RandomForest.
+- The final network is refit on every completed game and exported to `models/nn_weights.npz`. `src/nn_model.py` replays it in NumPy, so the deployed app doesn't install PyTorch. A test checks the NumPy and PyTorch outputs match.
+
+## RandomForest model
 
 - Binary classification. The target is `home_win` (1 if the home team won).
 - `RandomForestClassifier` in a `Pipeline` with the preprocessing, so the same transforms run at training and prediction time.

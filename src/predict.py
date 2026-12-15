@@ -10,7 +10,7 @@ import argparse
 import joblib
 import pandas as pd
 
-from features import build_dataset
+from features import load_dataset
 from train import MODELS
 
 
@@ -24,7 +24,7 @@ def main() -> None:
     bundle = joblib.load(MODELS / "rf_home_win.joblib")
     model, features = bundle["model"], bundle["features"]
 
-    data = build_dataset(save=False)
+    data = load_dataset()
     upcoming = data[~data["played"]].sort_values("gameday")
     if args.season is not None:
         upcoming = upcoming[upcoming["season"] == args.season]
