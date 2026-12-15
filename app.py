@@ -9,12 +9,14 @@ from pathlib import Path
 import altair as alt
 import joblib
 import pandas as pd
+import sklearn
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from features import build_dataset, current_team_form, load_games, matchup_features  # noqa: E402
+from train import fit_final_model  # noqa: E402
 
 MODEL_PATH = ROOT / "models" / "rf_home_win.joblib"
 REPORTS = ROOT / "reports"
@@ -38,11 +40,19 @@ st.set_page_config(page_title="NFL Game Predictor", page_icon="🏈", layout="wi
 
 
 # ------------------------------------------------------------------ loading
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def load_model():
-    if not MODEL_PATH.exists():
-        st.error("No trained model found. Run `python src/train.py` first.")
-        st.stop()
+    """Load the saved model, or build it from the tuned settings if it is missing
+    or was saved by a different scikit-learn version (as on a fresh deploy)."""
+    if MODEL_PATH.exists():
+        try:
+            bundle = joblib.load(MODEL_PATH)
+            if bundle.get("sklearn_version") == sklearn.__version__:
+                return bundle
+        except Exception:
+            pass
+    with st.spinner("Training the model for the first time (about 20 seconds)..."):
+        fit_final_model()
     return joblib.load(MODEL_PATH)
 
 
@@ -109,6 +119,9 @@ st.caption(
     "recent form, point differential, yards, turnovers, rest and home-field advantage."
 )
 
+last_game = data.loc[data["played"], "gameday"].max()
+st.caption(f"Data through {last_game:%B %d, %Y}. Refreshed weekly from public nflverse data.")
+
 tab_picks, tab_matchup, tab_perf, tab_history = st.tabs(
     ["📅 Upcoming picks", "⚔️ Matchup predictor", "📊 Model performance", "🗂️ Past results"]
 )
@@ -143,7 +156,7 @@ with tab_picks:
                     f"<span style='color:gray'>{g['gameday']:%a %b %d}</span>",
                     unsafe_allow_html=True,
                 )
-                mid.altair_chart(prob_bar(g["away_team"], g["home_team"], g["p_home"]), use_container_width=True)
+                mid.altair_chart(prob_bar(g["away_team"], g["home_team"], g["p_home"]), width="stretch")
                 mid.caption(f"{g['away_team']} {1 - g['p_home']:.0%}  ·  {g['home_team']} {g['p_home']:.0%}")
                 right.markdown(f"Pick: **{g['pick']}**  \n{g['conf']:.0%} confidence")
 
@@ -171,7 +184,7 @@ with tab_matchup:
         p_home = float(model.predict_proba(X[feature_cols])[:, 1][0])
         winner = home if p_home >= 0.5 else away
         st.subheader(f"Prediction: {name(winner)} ({max(p_home, 1 - p_home):.0%})")
-        st.altair_chart(prob_bar(away, home, p_home), use_container_width=True)
+        st.altair_chart(prob_bar(away, home, p_home), width="stretch")
         st.caption(f"🟥 {name(away)} {1 - p_home:.0%}  ·  🟦 {name(home)} {p_home:.0%}")
 
         stats = {
@@ -191,7 +204,7 @@ with tab_matchup:
             index=list(stats.values()),
         )
         table.loc["Season win %"] *= 100
-        st.dataframe(table.round(1), use_container_width=True)
+        st.dataframe(table.round(1), width="stretch")
         st.caption("Rolling stats cover each team's last 8 games.")
 
 # -------------------------------------------------------- model performance
@@ -223,7 +236,7 @@ with tab_perf:
                     tooltip=["model", alt.Tooltip("accuracy:Q", format=".1%"), "roc_auc", "log_loss"],
                 )
                 .properties(height=220),
-                use_container_width=True,
+                width="stretch",
             )
         with right:
             st.markdown("**Tuned RandomForest accuracy by season**")
@@ -236,7 +249,7 @@ with tab_perf:
                     tooltip=["season", alt.Tooltip("accuracy:Q", format=".1%"), "games"],
                 )
                 .properties(height=220),
-                use_container_width=True,
+                width="stretch",
             )
 
         st.markdown("**Top 15 feature importances**")
@@ -249,10 +262,10 @@ with tab_perf:
                 tooltip=["feature", alt.Tooltip("importance:Q", format=".3f")],
             )
             .properties(height=380),
-            use_container_width=True,
+            width="stretch",
         )
         with st.expander("All metrics and tuned hyperparameters"):
-            st.dataframe(res, use_container_width=True, hide_index=True)
+            st.dataframe(res, width="stretch", hide_index=True)
             st.json(reports["params"])
 
 # ------------------------------------------------------------- past results
@@ -281,7 +294,7 @@ with tab_history:
         )
         st.dataframe(
             show,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             height=38 * (len(show) + 1),
             column_config={"Home win prob": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=1)},

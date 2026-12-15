@@ -1,6 +1,9 @@
 # NFL Game Winner Predictor
 
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://nfl-game-predictor.streamlit.app)
 [![CI](https://github.com/Pranay29s/NFL-Game-Predictor/actions/workflows/ci.yml/badge.svg)](https://github.com/Pranay29s/NFL-Game-Predictor/actions/workflows/ci.yml)
+
+**Live demo:** https://nfl-game-predictor.streamlit.app
 
 A scikit-learn machine learning pipeline that predicts whether the **home team wins** an NFL game.
 It covers the full workflow: collecting data, cleaning it, building features, choosing and tuning a model, and evaluating it.
@@ -51,6 +54,18 @@ streamlit run app.py         # open the web front end at http://localhost:8501
 - **Matchup predictor**: choose any two teams (plus neutral site, division game and rest days) and get a prediction with a side-by-side stat comparison.
 - **Model performance**: test accuracy against the baselines, accuracy by season, and the top feature importances.
 - **Past results**: week-by-week picks on held-out games, marked correct or wrong.
+
+On first launch the app trains the model from the tuned settings in `reports/best_params.json` (about 20 seconds), so no large model file needs to be committed.
+
+### Deploying the live demo (Streamlit Community Cloud, free)
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub.
+2. Click **Create app**, then **Deploy a public app from GitHub**.
+3. Repository `Pranay29s/NFL-Game-Predictor`, branch `main`, main file `app.py`.
+4. Set **App URL** to `nfl-game-predictor` and, under **Advanced settings**, Python **3.12**.
+5. Click **Deploy**. The app redeploys on every push to `main`.
+
+A weekly GitHub Action (`.github/workflows/refresh.yml`) downloads new results every Tuesday, retrains, runs the tests and commits the updated data, so the live picks stay current.
 
 ![Upcoming picks](docs/screenshots/picks.png)
 ![Model performance](docs/screenshots/perf.png)
