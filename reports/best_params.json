@@ -1,0 +1,7 @@
+{
+  "clf__n_estimators": 200,
+  "clf__min_samples_leaf": 10,
+  "clf__max_features": "log2",
+  "clf__max_depth": null,
+  "clf__class_weight": null
+}

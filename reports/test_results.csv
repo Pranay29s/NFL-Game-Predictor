@@ -1,0 +1,6 @@
+model,accuracy,roc_auc,log_loss,brier
+Baseline: always pick home team,0.5495,0.5,0.6887,0.2478
+Baseline: better avg point diff,0.6255,0.6261,0.6627,0.2349
+RandomForest (default params),0.6232,0.6578,0.6498,0.2296
+RandomForest (tuned),0.6247,0.673,0.6414,0.2256
+LogisticRegression,0.6083,0.6661,0.6436,0.2268
