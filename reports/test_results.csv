@@ -1,7 +1,7 @@
 model,accuracy,roc_auc,log_loss,brier
-Baseline: always pick home team,0.5495,0.5,0.6887,0.2478
-Baseline: better avg point diff,0.6255,0.6261,0.6627,0.2349
-RandomForest (default params),0.6232,0.6578,0.6498,0.2296
-RandomForest (tuned),0.6247,0.673,0.6414,0.2256
-LogisticRegression,0.6083,0.6661,0.6436,0.2268
-Neural network (PyTorch),0.624,0.6719,0.6424,0.226
+Baseline: always pick home team,0.5479,0.5,0.6891,0.248
+Baseline: better avg point diff,0.6252,0.6259,0.6628,0.235
+RandomForest (default params),0.6296,0.6725,0.643,0.2261
+RandomForest (tuned),0.6274,0.677,0.6394,0.2246
+LogisticRegression,0.6068,0.6658,0.6441,0.2271
+Neural network (PyTorch),0.6208,0.6715,0.6429,0.2262
